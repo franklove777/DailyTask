@@ -164,7 +164,7 @@ object MqttTransport {
 
     private fun buildOptions(): MqttConnectOptions = MqttConnectOptions().apply {
         isCleanSession = false              // 稳定 clientId 恢复会话，离线消息由 Broker 暂存
-        keepAliveInterval = 60              // 兼顾 4/5G NAT 超时与省电
+        keepAliveInterval = 25              // 适应弱网环境，更快检测断线并保活
         connectionTimeout = 20
         maxInflight = 10                    // 多分片截图不会串行卡住
         isAutomaticReconnect = false

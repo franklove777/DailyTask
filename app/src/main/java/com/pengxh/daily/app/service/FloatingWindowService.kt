@@ -44,6 +44,7 @@ class FloatingWindowService : Service(), CoroutineScope by CoroutineScope(Dispat
     private val activityManager by lazy { getSystemService(ActivityManager::class.java) }
     private lateinit var binding: WindowFloatingBinding
     private var floatViewParams: WindowManager.LayoutParams? = null
+    private var keepScreenOnView: View? = null
     private var initialX = 0
     private var initialY = 0
     private var initialTouchX = 0f
@@ -68,6 +69,26 @@ class FloatingWindowService : Service(), CoroutineScope by CoroutineScope(Dispat
             gravity = Gravity.TOP or Gravity.START
         }.also {
             windowManager.addView(binding.root, it)
+        }
+
+        // 添加 1x1 全透明常驻悬浮窗以保持屏幕常亮，不随伪息屏隐藏
+        runCatching {
+            val screenOnView = View(this)
+            val screenOnParams = WindowManager.LayoutParams(
+                1,
+                1,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            windowManager.addView(screenOnView, screenOnParams)
+            keepScreenOnView = screenOnView
+        }.onFailure {
+            Log.w(kTag, "Failed to add keepScreenOnView", it)
         }
 
         // 布局完成后，将悬浮窗移动到屏幕右侧垂直居中
@@ -213,6 +234,16 @@ class FloatingWindowService : Service(), CoroutineScope by CoroutineScope(Dispat
                 Log.w(kTag, "View not attached to window manager", e)
             }
         }
+        keepScreenOnView?.let { view ->
+            if (view.isAttachedToWindow) {
+                runCatching {
+                    windowManager.removeViewImmediate(view)
+                }.onFailure {
+                    Log.w(kTag, "KeepScreenOnView not attached to window manager", it)
+                }
+            }
+        }
+        keepScreenOnView = null
         Log.d(kTag, "onDestroy: FloatingWindowService")
     }
 

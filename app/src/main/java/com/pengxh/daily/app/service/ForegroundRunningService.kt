@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
@@ -61,7 +62,9 @@ class ForegroundRunningService : Service() {
     }
 
     private val batteryManager: BatteryManager? by lazy { getSystemService(BatteryManager::class.java) }
+    @Volatile
     private var lastRemindTime = 0L
+    private var wifiLock: WifiManager.WifiLock? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val notificationManager by lazy { getSystemService(NotificationManager::class.java) }
@@ -145,6 +148,21 @@ class ForegroundRunningService : Service() {
 
         // 检查电量
         checkLowBattery()
+
+        // 申请非引用计数的 WifiLock，防止休眠导致 Wi-Fi 断连
+        runCatching {
+            val wifiManager = applicationContext.getSystemService(WifiManager::class.java)
+            @Suppress("DEPRECATION")
+            val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wifiManager?.createWifiLock(lockMode, "DailyTask:ForegroundWifiLock")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -192,19 +210,30 @@ class ForegroundRunningService : Service() {
     }
 
     private fun checkLowBattery() {
-        val battery = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-            ?: return  // 读不到电量就不提醒，绝不抛异常，避免前台服务启动失败
+        val manager = batteryManager ?: return
+        val battery = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        if (battery <= 0) {
+            return  // 读不到电量就不提醒，绝不抛异常，避免前台服务启动失败
+        }
+        if (manager.isCharging) {
+            // 正在充电，重置提醒时间并避免充电期间重复报警
+            lastRemindTime = 0L
+            return
+        }
         if (battery < 20) {
             val currentTime = System.currentTimeMillis()
             if (currentTime - lastRemindTime < 5 * 60 * 1000) {
                 return
             }
 
-            MessageDispatcher.sendMessage(
-                "低电量提醒", "手机电量低于20%，请及时充电",
-                onFailure = { emitNotificationText("低电量提醒发送失败：$it") }
-            )
             lastRemindTime = currentTime
+            MessageDispatcher.sendMessage(
+                "低电量提醒", "手机电量低于20%（当前${battery}%），请及时充电",
+                onFailure = {
+                    lastRemindTime = 0L
+                    emitNotificationText("低电量提醒发送失败：$it")
+                }
+            )
         } else {
             // 电量恢复到20%以上，重置提醒时间
             lastRemindTime = 0L
@@ -252,6 +281,15 @@ class ForegroundRunningService : Service() {
 
         RemoteCommandDispatcher.publishOfflineState()
         MqttTransport.stop(this)
+
+        runCatching {
+            wifiLock?.let {
+                if (it.isHeld) {
+                    it.release()
+                }
+            }
+        }
+        wifiLock = null
 
         serviceScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
